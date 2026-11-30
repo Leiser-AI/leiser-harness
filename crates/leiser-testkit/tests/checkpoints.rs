@@ -10,8 +10,8 @@ use std::process::Command as Process;
 
 use leiser_service::{
     AgentEvent, ChatId, ChatSettings, Checkout, CheckpointMoment, Command, CommandError, DiffLine,
-    DiffRange, Event, FileChange, FileDiff, Patch, RepositoryId, Response, ServiceHandle,
-    TurnCheckpoints,
+    DiffRange, Event, FileChange, FileDiff, Patch, ProvenanceKind, ProvenanceLedger, RepositoryId,
+    Response, SafeOutcome, ServiceHandle, TurnCheckpoints,
 };
 use leiser_testkit::{
     DEFAULT_BRANCH, Gate, Script, Step, TestRepo, TestService, collect_turn, next_event,
@@ -587,5 +587,59 @@ async fn checkpoints_survive_a_restart_of_the_harness_service() -> TestResult {
     assert_eq!(after, before);
     restore(&service, setup.chat, 1, CheckpointMoment::Before).await?;
     assert!(!setup.worktree.join("notes.txt").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn restoring_a_checkpoint_records_rollback_and_prunes_provenance_evidence() -> TestResult {
+    let script = Script::new().turn([
+        write("notes.txt", "draft\n"),
+        Step::Emit {
+            event: AgentEvent::CommandFinished {
+                command: "cargo test".to_owned(),
+                exit_code: Some(0),
+                output: "ok".to_owned(),
+            },
+        },
+    ]);
+    let setup = set_up(&script).await?;
+    run_turn(&setup.service, setup.chat, "write notes and test").await?;
+
+    let provenance_dir = setup.harness.data_dir().join("provenance");
+    let provenance_file = std::fs::read_dir(&provenance_dir)?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("jsonl"))
+        .ok_or("expected a provenance jsonl ledger file")?;
+    let before_restore = ProvenanceLedger::from_jsonl(&std::fs::read_to_string(&provenance_file)?)?;
+    assert!(before_restore.active_evidence().iter().any(|rec| {
+        matches!(
+            &rec.kind,
+            ProvenanceKind::Verification {
+                command,
+                outcome: SafeOutcome::Positive,
+            } if command == "cargo test"
+        )
+    }));
+
+    // Restart the harness service to prove provenance survives restarts before restore.
+    let harness = setup.harness.restart().await?;
+    let service = harness.connect();
+    restore(&service, setup.chat, 1, CheckpointMoment::Before).await?;
+
+    let after_restore = ProvenanceLedger::from_jsonl(&std::fs::read_to_string(&provenance_file)?)?;
+    assert!(
+        after_restore
+            .records()
+            .iter()
+            .any(|rec| matches!(rec.kind, ProvenanceKind::Rollback { .. }))
+    );
+    assert!(
+        !after_restore
+            .active_evidence()
+            .iter()
+            .any(|rec| matches!(rec.kind, ProvenanceKind::Verification { .. })),
+        "verification recorded after the restored checkpoint must be pruned from active evidence"
+    );
     Ok(())
 }

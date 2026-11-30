@@ -757,6 +757,11 @@ impl Store {
         self.dir.join(CHECKPOINTS_DIR).join(format!("{chat}.json"))
     }
 
+    /// Root data directory managed by this store.
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// Removes a last line that a crash cut off, so the next entry starts
     /// on a line of its own.
     fn repair_transcript(&self, chat: u64) -> Result<(), StorageError> {
@@ -877,7 +882,7 @@ impl Store {
 }
 
 /// Replaces a file atomically: write a temporary file, then rename it.
-fn replace(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
+pub(crate) fn replace(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(".tmp");
     let temporary = PathBuf::from(temporary);
