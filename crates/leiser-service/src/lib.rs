@@ -72,6 +72,7 @@ mod keychain;
 mod local_interface;
 mod program;
 mod protocol;
+mod provenance;
 mod queue;
 mod repo_check;
 mod repo_config;
@@ -117,6 +118,11 @@ pub use protocol::{
     SubscriptionOverview, SwitchedOffCheck, Ticket, TicketState, TicketType, Todo, TodoId,
     TranscriptEntry, TurnCheckpoints, UnreadableCliExtensionFile, UsageLimit, WayfinderMap,
     WayfinderMaps,
+};
+pub use provenance::{
+    EffectDomain, FenceError, FenceGuard, FencingToken, Freshness, ProvenanceError, ProvenanceKind,
+    ProvenanceLedger, ProvenanceRecord, RecoveryAction, RecoveryPhase, SafeOutcome, SourcedRead,
+    plan_recovery,
 };
 pub use queue::{
     AttentionReason, MAX_CONCURRENCY, QueueAnswer, QueueCommand, QueueError, QueueItem,
