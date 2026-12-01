@@ -51,6 +51,8 @@ pub(super) struct ChatAutoFix {
     /// the first poll after a restart gets full answers.
     last: Option<PolledPullRequest>,
     phase: Phase,
+    /// Monotonic fencing guard rejecting stale async push completions.
+    fence: crate::FenceGuard,
     /// Polls in a row that failed.
     failed_polls: u32,
 }
@@ -168,6 +170,7 @@ pub(super) enum AutoFixWork {
     Pushed {
         chat: ChatId,
         head_before: CommitId,
+        token: crate::FencingToken,
         result: Result<FixPushed, CommandError>,
     },
 }
@@ -183,6 +186,7 @@ impl ChatAutoFix {
             },
             last: None,
             phase: Phase::Idle,
+            fence: crate::FenceGuard::new(),
             failed_polls: 0,
         }
     }
@@ -217,6 +221,7 @@ impl ChatAutoFix {
             },
             last: None,
             phase: Phase::Idle,
+            fence: crate::FenceGuard::new(),
             failed_polls: 0,
         }
     }
@@ -265,7 +270,7 @@ impl ChatAutoFix {
 
     /// Switches auto-fix on or off; `None` when it already was. On again
     /// after a stop, it starts over.
-    fn switch(&mut self, on: bool) -> Option<AutoFix> {
+    pub(super) fn switch(&mut self, on: bool) -> Option<AutoFix> {
         let setting = if on { AutoFix::On } else { AutoFix::Off };
         if self.setting == setting {
             return None;
@@ -274,17 +279,28 @@ impl ChatAutoFix {
             self.progress = Progress::fresh();
             self.failed_polls = 0;
         }
+        self.invalidate_push();
         self.setting = setting.clone();
         Some(setting)
     }
 
-    fn stop(&mut self, reason: AutoFixStop) -> AutoFix {
+    pub(super) fn stop(&mut self, reason: AutoFixStop) -> AutoFix {
+        self.invalidate_push();
         self.setting = AutoFix::Stopped { reason };
         self.setting.clone()
     }
 
+    fn invalidate_push(&mut self) {
+        if let Ok(token) = self.fence.issue_next() {
+            let _ = self.fence.accept(token);
+        }
+        if matches!(self.phase, Phase::Pushing) {
+            self.phase = Phase::Idle;
+        }
+    }
+
     /// Whether a poll may start: auto-fix is on and does nothing else.
-    fn due(&self) -> bool {
+    pub(super) fn due(&self) -> bool {
         self.setting == AutoFix::On && matches!(self.phase, Phase::Idle)
     }
 
@@ -349,8 +365,15 @@ impl ChatAutoFix {
         }
     }
 
-    fn pushing(&mut self) {
+    pub(super) fn pushing(&mut self) -> crate::FencingToken {
         self.phase = Phase::Pushing;
+        self.fence
+            .issue_next()
+            .unwrap_or_else(|_| crate::FencingToken::new(u64::MAX))
+    }
+
+    pub(super) fn accept_push(&mut self, token: crate::FencingToken) -> bool {
+        self.fence.accept(token).is_ok()
     }
 
     /// Notes a pushed fix: the problems tried on `head_before` count as
@@ -618,8 +641,9 @@ impl State {
             AutoFixWork::Pushed {
                 chat,
                 head_before,
+                token,
                 result,
-            } => self.fix_pushed(chat, &head_before, result),
+            } => self.fix_pushed(chat, &head_before, token, result),
         }
     }
 
@@ -774,9 +798,9 @@ impl State {
                 return;
             }
         };
-        if let Some(chat) = self.chats.get_mut(&id) {
-            chat.auto_fix.pushing();
-        }
+        let Some(token) = self.chats.get_mut(&id).map(|chat| chat.auto_fix.pushing()) else {
+            return;
+        };
         let git_host = self.git_host.clone();
         let background = self.background.clone();
         self.background_running += 1;
@@ -815,6 +839,7 @@ impl State {
                 .send(Background::AutoFix(AutoFixWork::Pushed {
                     chat: id,
                     head_before,
+                    token,
                     result,
                 }))
                 .await;
@@ -825,14 +850,24 @@ impl State {
         &mut self,
         id: ChatId,
         head_before: &CommitId,
+        token: crate::FencingToken,
         result: Result<FixPushed, CommandError>,
     ) {
         let Some(chat) = self.chats.get_mut(&id) else {
             return;
         };
+        if !chat.auto_fix.accept_push(token) {
+            tracing::debug!(chat = ?id, %token, "ignoring stale auto-fix push completion");
+            return;
+        }
         match result {
             Ok(FixPushed::Pushed(head)) => {
                 chat.auto_fix.pushed(head_before, &head);
+                let kind = crate::ProvenanceKind::ExternalEffect {
+                    description: format!("auto-fix push {}", head.as_str()),
+                    outcome: crate::SafeOutcome::Positive,
+                };
+                self.record_provenance(id, crate::EffectDomain::External, kind, false);
                 if let Err(error) = self.save() {
                     tracing::error!(chat = ?id, %error, "could not store auto-fix's progress");
                 }
@@ -850,12 +885,13 @@ impl State {
             }
             Err(error) => {
                 chat.auto_fix.push_skipped();
-                self.stop_auto_fix(
-                    id,
-                    AutoFixStop::PushFailed {
-                        reason: error.to_string(),
-                    },
-                );
+                let reason = error.to_string();
+                let kind = crate::ProvenanceKind::ExternalEffect {
+                    description: format!("auto-fix push failed: {reason}"),
+                    outcome: crate::SafeOutcome::Negative,
+                };
+                self.record_provenance(id, crate::EffectDomain::External, kind, false);
+                self.stop_auto_fix(id, AutoFixStop::PushFailed { reason });
             }
         }
     }

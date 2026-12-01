@@ -31,6 +31,7 @@ use crate::worktree::{self, WorktreeError};
 
 mod auto_fix;
 mod polls;
+mod provenance;
 mod pull_requests;
 mod queue;
 mod wayfinder;
@@ -767,6 +768,7 @@ struct State {
     repo_checks: BTreeMap<RepositoryId, CheckState>,
     chats: BTreeMap<ChatId, Chat>,
     checkpoints: BTreeMap<ChatId, ChatCheckpoints>,
+    provenance: BTreeMap<ChatId, crate::ProvenanceLedger>,
     subscriptions: Subscriptions,
     /// Subscriptions whose last turn stopped at a usage limit, with when it
     /// resets, if known. A chat does not move to one by itself before then.
@@ -840,6 +842,7 @@ impl State {
             })
             .collect();
         let checkpoints = stored_checkpoints(&store, chats.keys())?;
+        let provenance = provenance::stored(&store, chats.keys())?;
         let queue = crate::queue::TaskQueue::load(&store)?;
         let status_changes = chats
             .values()
@@ -859,6 +862,7 @@ impl State {
             repo_checks,
             chats,
             checkpoints,
+            provenance,
             subscriptions,
             limited: BTreeMap::new(),
             logins: BTreeMap::new(),
@@ -3228,6 +3232,7 @@ impl State {
         if let Err(error) = self.store.append(id.0, &entry) {
             tracing::error!(chat = ?id, %error, "could not store an agent event");
         }
+        self.record_command_provenance(id, &event);
         let session_ended = match event {
             AgentEvent::SessionEnded => Some(true),
             AgentEvent::TurnEnded | AgentEvent::TurnInterrupted | AgentEvent::TurnFailed { .. } => {
@@ -3464,63 +3469,6 @@ impl State {
         })
     }
 
-    /// Captures the checkpoint before the turn that `text` starts. A
-    /// failure is logged; the turn runs without checkpoints.
-    async fn checkpoint_before(&mut self, id: ChatId, text: &str) {
-        let Some(chat) = self.chats.get(&id) else {
-            return;
-        };
-        let checkpoints = self.checkpoints.entry(id).or_default();
-        let turn = checkpoints.turns.last().map_or(1, |last| last.turn + 1);
-        let reference = checkpoint::ref_name(id.0, turn, CheckpointMoment::Before);
-        let message = format!(
-            "leiser-harness checkpoint: chat {}, before turn {turn}",
-            id.0
-        );
-        match checkpoint::capture(&chat.working_directory, &reference, &message).await {
-            Ok(before) => {
-                checkpoints.turns.push(TurnCheckpoints {
-                    turn,
-                    title: title(text).unwrap_or_default(),
-                    before,
-                    after: None,
-                });
-                checkpoints.open = Some(turn);
-                self.save_checkpoints(id);
-            }
-            Err(error) => {
-                tracing::warn!(chat = ?id, %error, "could not capture a checkpoint before a turn");
-            }
-        }
-    }
-
-    /// Captures the checkpoint after the chat's turn that has just ended.
-    async fn checkpoint_after(&mut self, id: ChatId) {
-        let (Some(chat), Some(checkpoints)) = (self.chats.get(&id), self.checkpoints.get_mut(&id))
-        else {
-            return;
-        };
-        let Some(turn) = checkpoints.open.take() else {
-            return;
-        };
-        let reference = checkpoint::ref_name(id.0, turn, CheckpointMoment::After);
-        let message = format!(
-            "leiser-harness checkpoint: chat {}, after turn {turn}",
-            id.0
-        );
-        match checkpoint::capture(&chat.working_directory, &reference, &message).await {
-            Ok(after) => {
-                if let Some(ended) = checkpoints.turns.iter_mut().find(|t| t.turn == turn) {
-                    ended.after = Some(after);
-                }
-                self.save_checkpoints(id);
-            }
-            Err(error) => {
-                tracing::warn!(chat = ?id, %error, "could not capture a checkpoint after a turn");
-            }
-        }
-    }
-
     /// Forgets the checkpoint before a turn that did not start after all.
     /// Its ref stays until the next turn's checkpoint replaces it.
     fn forget_open_checkpoint(&mut self, id: ChatId) {
@@ -3666,6 +3614,7 @@ impl State {
         checkpoint::restore(&working_directory, &commit).await?;
         for other in sharing {
             self.checkpoints.entry(other).or_default().restored = Some((turn, moment));
+            self.record_rollback_provenance(other, &commit);
         }
         self.emit(Event::CheckpointRestored {
             chat: id,
