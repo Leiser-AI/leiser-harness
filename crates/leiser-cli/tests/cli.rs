@@ -238,3 +238,48 @@ async fn queue_add_and_list_enqueue_and_inspect_tasks() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn provenance_reads_chat_ledger_and_rejects_unknown_chat() -> TestResult {
+    let served = setup_served_repo().await?;
+    let app = served.service.connect();
+    let Response::ChatStarted { chat } = app
+        .execute(Command::StartChat {
+            repository: served.repository,
+            checkout: leiser_service::Checkout::Main,
+            settings: leiser_service::ChatSettings::default(),
+        })
+        .await?
+    else {
+        return Err("expected ChatStarted".into());
+    };
+    let data_dir = served.service.data_dir().to_string_lossy().into_owned();
+    let chat_id = chat.to_string();
+
+    let json = exec_json(
+        ["--data-dir", &data_dir, "--json", "provenance", &chat_id],
+        served.repo.path(),
+    )
+    .await?;
+    assert_eq!(json["chat"].to_string(), chat_id);
+    assert_eq!(json["records"].as_array().map(Vec::len), Some(0));
+    assert!(json["recommended_recovery"].is_null());
+
+    let text = exec_text(
+        ["--data-dir", &data_dir, "provenance", &chat_id],
+        served.repo.path(),
+    )
+    .await?;
+    assert!(
+        text.contains(&format!("Chat #{chat_id} provenance")),
+        "unexpected text: {text}"
+    );
+
+    let unknown = parse_run(["--data-dir", &data_dir, "provenance", "999"])?;
+    let mut buf = Vec::new();
+    let Err(error) = run(&unknown, served.repo.path(), &mut buf).await else {
+        return Err("expected UnknownChat error".into());
+    };
+    assert!(matches!(error, CliError::UnknownChat { chat_id: 999, .. }));
+    Ok(())
+}

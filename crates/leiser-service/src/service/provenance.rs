@@ -12,8 +12,9 @@ use std::path::PathBuf;
 use crate::checkpoint;
 use crate::store::{StorageError, Store};
 use crate::{
-    AgentEvent, ChatId, CheckpointMoment, EffectDomain, ProvenanceError, ProvenanceKind,
-    ProvenanceLedger, ProvenanceRecord, SafeOutcome, TurnCheckpoints,
+    AgentEvent, ChatId, CheckpointMoment, CommandError, EffectDomain, ProvenanceError,
+    ProvenanceKind, ProvenanceLedger, ProvenanceRecord, RecoveryAction, Response, SafeOutcome,
+    TurnCheckpoints, plan_recovery,
 };
 
 use super::{State, title, unix_now};
@@ -208,6 +209,41 @@ impl State {
         );
     }
 
+    /// Lists a chat's turn checkpoints and its branch base.
+    pub(super) async fn list_checkpoints(&self, id: ChatId) -> Result<Response, CommandError> {
+        let chat = self
+            .chats
+            .get(&id)
+            .ok_or(CommandError::UnknownChat { chat: id })?;
+        let base = self.branch_base(chat).await?;
+        Ok(Response::Checkpoints {
+            branch_base: base.name,
+            turns: self
+                .checkpoints
+                .get(&id)
+                .map(|checkpoints| checkpoints.turns.clone())
+                .unwrap_or_default(),
+        })
+    }
+
+    /// Reads a chat's provenance ledger and computes any SAFE recovery action
+    /// warranted by the latest active non-positive verification or external effect.
+    pub(super) fn read_provenance(&self, id: ChatId) -> Result<Response, CommandError> {
+        if !self.chats.contains_key(&id) {
+            return Err(CommandError::UnknownChat { chat: id });
+        }
+        let records = self
+            .provenance
+            .get(&id)
+            .map(|ledger| ledger.records().to_vec())
+            .unwrap_or_default();
+        let recommended_recovery = recommended_recovery(&records);
+        Ok(Response::Provenance {
+            records,
+            recommended_recovery,
+        })
+    }
+
     /// Appends one fenced record to the chat's provenance ledger and saves it.
     ///
     /// When `advance_fence` is true, issues a fresh monotonic fencing token
@@ -252,6 +288,32 @@ impl State {
             }
         }
     }
+}
+
+/// Computes a SAFE recovery recommendation from the latest active outcome in
+/// `records`, using the latest active checkpoint commit when available.
+fn recommended_recovery(records: &[ProvenanceRecord]) -> Option<RecoveryAction> {
+    let last_checkpoint = records.iter().rev().find_map(|rec| {
+        if rec.rolled_back {
+            return None;
+        }
+        match &rec.kind {
+            ProvenanceKind::CheckpointCaptured { commit } => Some(commit.as_str()),
+            _ => None,
+        }
+    });
+    let latest_outcome = records.iter().rev().find_map(|rec| {
+        if rec.rolled_back {
+            return None;
+        }
+        match &rec.kind {
+            ProvenanceKind::Verification { outcome, .. }
+            | ProvenanceKind::ExternalEffect { outcome, .. } => Some((rec.domain, *outcome)),
+            _ => None,
+        }
+    });
+    let (domain, outcome) = latest_outcome?;
+    plan_recovery(domain, outcome, last_checkpoint, None)
 }
 
 #[cfg(test)]
@@ -306,5 +368,78 @@ mod tests {
             reason: "network error".to_owned(),
         });
         assert!(!auto_fix.accept_push(second_in_flight));
+    }
+
+    #[test]
+    fn recommended_recovery_reflects_latest_active_outcome()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut ledger = ProvenanceLedger::new();
+        let t1 = ledger.issue_token()?;
+        ledger.append(
+            t1,
+            1_000,
+            EffectDomain::Repository,
+            ProvenanceKind::CheckpointCaptured {
+                commit: "chk-1".to_owned(),
+            },
+        )?;
+        assert_eq!(recommended_recovery(ledger.records()), None);
+
+        ledger.append(
+            t1,
+            1_100,
+            EffectDomain::Runtime,
+            ProvenanceKind::Verification {
+                command: "cargo test".to_owned(),
+                outcome: SafeOutcome::Negative,
+            },
+        )?;
+        assert_eq!(
+            recommended_recovery(ledger.records()),
+            Some(RecoveryAction::Retry)
+        );
+
+        let t2 = ledger.issue_token()?;
+        ledger.append(
+            t2,
+            1_200,
+            EffectDomain::Repository,
+            ProvenanceKind::Rollback {
+                to_commit: "chk-1".to_owned(),
+            },
+        )?;
+        // Rolling back clears the failed verification from active recovery state.
+        assert_eq!(recommended_recovery(ledger.records()), None);
+
+        let t3 = ledger.issue_token()?;
+        ledger.append(
+            t3,
+            1_300,
+            EffectDomain::External,
+            ProvenanceKind::ExternalEffect {
+                description: "auto-fix push failed".to_owned(),
+                outcome: SafeOutcome::Unknown,
+            },
+        )?;
+        assert!(matches!(
+            recommended_recovery(ledger.records()),
+            Some(RecoveryAction::StopAndEscalate { .. })
+        ));
+
+        // Even another local rollback never erases an unverified external effect.
+        let t4 = ledger.issue_token()?;
+        ledger.append(
+            t4,
+            1_400,
+            EffectDomain::Repository,
+            ProvenanceKind::Rollback {
+                to_commit: "chk-1".to_owned(),
+            },
+        )?;
+        assert!(matches!(
+            recommended_recovery(ledger.records()),
+            Some(RecoveryAction::StopAndEscalate { .. })
+        ));
+        Ok(())
     }
 }

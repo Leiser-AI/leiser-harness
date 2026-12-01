@@ -516,3 +516,100 @@ dialog::backdrop {
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+/* ---- Provenance & SAFE recovery panel ---- */
+
+.diff-provenance {
+  margin: 0 0 var(--space-3);
+}
+
+.provenance-panel {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-sunken);
+  padding: var(--space-2) var(--space-3);
+}
+
+.provenance-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  cursor: pointer;
+  list-style: none;
+}
+
+.provenance-panel[open] .provenance-summary {
+  margin-bottom: var(--space-2);
+}
+
+.provenance-list {
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.provenance-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.provenance-item.rolled-back {
+  opacity: 0.6;
+  text-decoration: line-through;
+}
+
+.provenance-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.provenance-seq {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--color-text-faint);
+}
+
+.provenance-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+
+.provenance-badge.positive {
+  border-color: var(--color-success-border, var(--color-border));
+  color: var(--color-success, var(--color-text));
+}
+
+.provenance-badge.warning {
+  border-color: var(--color-warning-border, var(--color-border));
+  background: var(--color-warning-soft);
+  color: var(--color-text);
+}
+
+.provenance-badge.danger {
+  border-color: var(--color-danger-border);
+  background: var(--color-danger-soft);
+  color: var(--color-text);
+}
+
+.provenance-text {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.provenance-empty {
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-sm);
+}

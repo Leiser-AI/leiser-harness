@@ -641,5 +641,17 @@ async fn restoring_a_checkpoint_records_rollback_and_prunes_provenance_evidence(
             .any(|rec| matches!(rec.kind, ProvenanceKind::Verification { .. })),
         "verification recorded after the restored checkpoint must be pruned from active evidence"
     );
+
+    let Response::Provenance {
+        records,
+        recommended_recovery,
+    } = service
+        .execute(Command::ReadProvenance { chat: setup.chat })
+        .await?
+    else {
+        return Err("expected Response::Provenance".into());
+    };
+    assert_eq!(records, after_restore.records());
+    assert_eq!(recommended_recovery, None);
     Ok(())
 }

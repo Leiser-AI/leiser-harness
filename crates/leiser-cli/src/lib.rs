@@ -2,21 +2,27 @@
 //! enqueueing tasks over [`leiser_service`]'s local interface.
 
 use std::ffi::OsString;
-use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use leiser_service::{
     AgentCli, ChatOverview, Command, CommandError, ConnectError, ENDPOINT_FILE, LocalClient,
-    PermissionMode, QueueAnswer, QueueCommand, QueueItem, QueueItemId, QueueItemState, QueueStatus,
-    QueueTask, RepositoryOverview, RepositoryQueue, Response,
+    PermissionMode, QueueAnswer, QueueCommand, QueueItemId, QueueTask, RepositoryOverview,
+    RepositoryQueue, Response,
 };
 use serde::Serialize;
+
+mod output;
+mod provenance;
+
+use output::{print_queue_add, print_queue_list, print_status, write_json};
+pub use provenance::ProvenanceOutput;
 
 /// Usage text printed for `--help`.
 pub const HELP_TEXT: &str = "\
 Usage:
   leiser [--data-dir <dir>] [--json] status
+  leiser [--data-dir <dir>] [--json] provenance <chat-id>
   leiser [--data-dir <dir>] [--json] queue list [--repo <id-or-path>]
   leiser [--data-dir <dir>] [--json] queue add (<prompt> | --issue <number>) [--repo <id-or-path>] [--cli <agent>] [--mode <permission>]
 
@@ -46,6 +52,7 @@ pub struct Cli {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Status,
+    Provenance { chat_id: u64 },
     Queue(QueueAction),
 }
 
@@ -96,6 +103,8 @@ pub enum CliError {
     Command(#[from] CommandError),
     #[error("no repository matches `{selector}`; available: {available}")]
     UnknownRepository { selector: String, available: String },
+    #[error("no chat matches `#{chat_id}`; available: {available}")]
+    UnknownChat { chat_id: u64, available: String },
     #[error("repository selector `{selector}` is ambiguous: {matches}")]
     AmbiguousRepository { selector: String, matches: String },
     #[error(
@@ -144,15 +153,15 @@ pub struct QueueAddOutput {
 }
 
 #[derive(Debug, Default)]
-struct ParsedFlags {
-    data_dir: Option<PathBuf>,
-    json: bool,
-    help: bool,
-    positionals: Vec<String>,
-    repo: Option<String>,
-    issue: Option<u64>,
-    agent_cli: Option<AgentCli>,
-    permission_mode: Option<PermissionMode>,
+pub(crate) struct ParsedFlags {
+    pub(crate) data_dir: Option<PathBuf>,
+    pub(crate) json: bool,
+    pub(crate) help: bool,
+    pub(crate) positionals: Vec<String>,
+    pub(crate) repo: Option<String>,
+    pub(crate) issue: Option<u64>,
+    pub(crate) agent_cli: Option<AgentCli>,
+    pub(crate) permission_mode: Option<PermissionMode>,
 }
 
 /// Parses command-line arguments after the executable name.
@@ -362,6 +371,7 @@ fn build_action(parsed: &ParsedFlags) -> Result<Action, CliError> {
             }
             Ok(Action::Status)
         }
+        Some("provenance") => provenance::build_action(parsed),
         Some("queue") => build_queue_action(parsed),
         Some(other) => Err(CliError::Usage(format!("unknown command `{other}`"))),
         None => Err(CliError::Usage("missing command".to_owned())),
@@ -651,6 +661,9 @@ pub async fn run(cli: &Cli, cwd: &Path, out: &mut impl Write) -> Result<(), CliE
 
     match &cli.action {
         Action::Status => execute_status(&client, &data_dir, cli.json, out).await,
+        Action::Provenance { chat_id } => {
+            provenance::execute(&client, *chat_id, cli.json, out).await
+        }
         Action::Queue(QueueAction::List { repo }) => {
             execute_queue_list(&client, repo.as_deref(), cwd, cli.json, out).await
         }
@@ -803,155 +816,6 @@ async fn execute_queue_add(
         write_json(out, &output)
     } else {
         print_queue_add(out, &output)
-    }
-}
-
-fn write_json(out: &mut impl Write, value: &impl Serialize) -> Result<(), CliError> {
-    serde_json::to_writer_pretty(&mut *out, value)?;
-    writeln!(out)?;
-    Ok(())
-}
-
-fn print_status(out: &mut impl Write, status: &StatusOutput) -> Result<(), CliError> {
-    writeln!(
-        out,
-        "leiser-harness-service v{} (pid {}, data dir: {}){}",
-        status.service_version,
-        status.service_pid,
-        status.data_dir.display(),
-        if status.update_waiting {
-            " [update waiting]"
-        } else {
-            ""
-        }
-    )?;
-    if status.repositories.is_empty() {
-        writeln!(out, "Repositories: none")?;
-        return Ok(());
-    }
-    writeln!(out, "Repositories ({}):", status.repositories.len())?;
-    for repo in &status.repositories {
-        let count = status
-            .chats
-            .iter()
-            .filter(|chat| chat.repository == repo.repository)
-            .count();
-        writeln!(
-            out,
-            "  [{}] {} ({}) — {} chat(s)",
-            repo.repository,
-            repo.name,
-            repo.path.display(),
-            count
-        )?;
-    }
-    if !status.chats.is_empty() {
-        writeln!(out, "Chats ({}):", status.chats.len())?;
-        for chat in &status.chats {
-            let title = chat.title.as_deref().unwrap_or("(untitled)");
-            writeln!(
-                out,
-                "  #{} [repo {}] {:?} — {}",
-                chat.chat, chat.repository, chat.status, title
-            )?;
-        }
-    }
-    Ok(())
-}
-
-fn print_queue_list(out: &mut impl Write, list: &QueueListOutput) -> Result<(), CliError> {
-    if list.queues.is_empty() {
-        writeln!(out, "No repositories registered.")?;
-        return Ok(());
-    }
-    for entry in &list.queues {
-        writeln!(
-            out,
-            "Repository [{}] {} ({}) — queue {} (concurrency {})",
-            entry.repository.repository,
-            entry.repository.name,
-            entry.repository.path.display(),
-            format_queue_status(&entry.queue.status),
-            entry.queue.settings.concurrency
-        )?;
-        if entry.queue.items.is_empty() {
-            writeln!(out, "  (queue empty)")?;
-            continue;
-        }
-        for item in &entry.queue.items {
-            writeln!(out, "  {}", format_queue_item(item))?;
-        }
-    }
-    Ok(())
-}
-
-fn print_queue_add(out: &mut impl Write, added: &QueueAddOutput) -> Result<(), CliError> {
-    writeln!(
-        out,
-        "Enqueued task {} in repository [{}] {}: {}",
-        added.item,
-        added.repository.repository,
-        added.repository.name,
-        added.task.title()
-    )?;
-    Ok(())
-}
-
-fn format_queue_status(status: &QueueStatus) -> String {
-    match status {
-        QueueStatus::Idle => String::from("idle"),
-        QueueStatus::Running => String::from("running"),
-        QueueStatus::Paused => String::from("paused"),
-        QueueStatus::WaitingForUsageLimits { resets_in_seconds } => match resets_in_seconds {
-            Some(secs) => format!("waiting for usage limits (resets in {secs}s)"),
-            None => String::from("waiting for usage limits"),
-        },
-        QueueStatus::WaitingForUpdate => String::from("waiting for update"),
-    }
-}
-
-fn format_queue_item(item: &QueueItem) -> String {
-    let mut line = format!(
-        "#{} [{}] {}",
-        item.item,
-        format_item_state(&item.state),
-        item.title
-    );
-    if let Some(agent_cli) = item.agent_cli {
-        let _ = write!(line, " ({agent_cli})");
-    }
-    if let Some(mode) = item.permission_mode {
-        let _ = write!(line, " [{mode}]");
-    }
-    line
-}
-
-fn format_item_state(state: &QueueItemState) -> String {
-    match state {
-        QueueItemState::Queued => String::from("queued"),
-        QueueItemState::Starting => String::from("starting"),
-        QueueItemState::Running {
-            chat,
-            waiting_for_you,
-        } => {
-            if *waiting_for_you {
-                format!("running chat #{chat}, waiting for approval")
-            } else {
-                format!("running chat #{chat}")
-            }
-        }
-        QueueItemState::NeedsAttention { chat, reason } => match chat {
-            Some(chat) => format!("needs attention chat #{chat}: {reason:?}"),
-            None => format!("needs attention: {reason:?}"),
-        },
-        QueueItemState::Completed { chat } => format!("completed chat #{chat}"),
-        QueueItemState::PullRequestReady { chat, number, .. } => {
-            format!("PR #{number} ready (chat #{chat})")
-        }
-        QueueItemState::Cancelled { chat } => match chat {
-            Some(chat) => format!("cancelled chat #{chat}"),
-            None => String::from("cancelled"),
-        },
     }
 }
 
