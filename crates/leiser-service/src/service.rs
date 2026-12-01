@@ -1041,7 +1041,8 @@ impl State {
             }
             command @ (Command::ListCheckpoints { .. }
             | Command::ReadDiff { .. }
-            | Command::RestoreCheckpoint { .. }) => self.execute_checkpoint(command).await,
+            | Command::RestoreCheckpoint { .. }
+            | Command::ReadProvenance { .. }) => self.execute_checkpoint(command).await,
         };
         // The caller may have stopped waiting; nothing to do then.
         let _ = reply.send(result);
@@ -1054,6 +1055,7 @@ impl State {
             Command::RestoreCheckpoint { chat, turn, moment } => {
                 self.restore(chat, turn, moment).await
             }
+            Command::ReadProvenance { chat } => self.read_provenance(chat),
             // `execute` sends only the commands above here.
             _ => Err(CommandError::ServiceStopped),
         }
@@ -3517,22 +3519,6 @@ impl State {
                 turn,
                 moment,
             })
-    }
-
-    async fn list_checkpoints(&self, id: ChatId) -> Result<Response, CommandError> {
-        let chat = self
-            .chats
-            .get(&id)
-            .ok_or(CommandError::UnknownChat { chat: id })?;
-        let base = self.branch_base(chat).await?;
-        Ok(Response::Checkpoints {
-            branch_base: base.name,
-            turns: self
-                .checkpoints
-                .get(&id)
-                .map(|checkpoints| checkpoints.turns.clone())
-                .unwrap_or_default(),
-        })
     }
 
     async fn read_diff(&self, id: ChatId, range: DiffRange) -> Result<Response, CommandError> {

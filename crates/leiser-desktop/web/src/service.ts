@@ -26,12 +26,14 @@ import type {
   DiffRange,
   FileDiff,
   PermissionMode,
+  ProvenanceRecord,
   Provider,
   PullRequest,
   QueueAnswer,
   QueueCommand,
   QueueError,
   QueueReason,
+  RecoveryAction,
   RepoCheck,
   RepositoryId,
   RepositoryOverview,
@@ -603,6 +605,19 @@ export async function restoreCheckpoint(
 ): Promise<void> {
   const response = await execute({ type: "restore_checkpoint", chat, turn, moment });
   if (response.type !== "checkpoint_restored") unexpected(response);
+}
+
+/** A chat's provenance ledger and any SAFE recovery action recommended by the service. */
+export interface ProvenanceView {
+  records: ProvenanceRecord[];
+  recommendedRecovery: RecoveryAction | null;
+}
+
+export async function readProvenance(chat: ChatId): Promise<ProvenanceView> {
+  const response = await execute({ type: "read_provenance", chat });
+  return response.type === "provenance"
+    ? { records: response.records, recommendedRecovery: response.recommended_recovery }
+    : unexpected(response);
 }
 
 /** The CLI extensions each agent CLI loads from a repository. */

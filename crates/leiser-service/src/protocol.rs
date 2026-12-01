@@ -561,23 +561,18 @@ pub enum Command {
         text: String,
         previous: String,
     },
-    /// Lists the checkpoints of every turn of the chat, oldest first, and
-    /// the base its branch is compared to.
+    /// Lists the checkpoints of every turn of the chat, oldest first.
     ListCheckpoints { chat: ChatId },
     /// Reads the changes of one turn of the chat, or of its whole branch.
     ReadDiff { chat: ChatId, range: DiffRange },
-    /// Puts the files of the chat's working directory back to how they
-    /// were at a checkpoint: files the checkpoint has get its contents,
-    /// other files are removed. Files git ignores stay as they are, and so
-    /// do the commits and the branch: what the restore changed shows as
-    /// changes not staged yet, and staged changes are unstaged. The next
-    /// message tells the agent. Fails while a turn runs in any chat in the
-    /// same working directory.
+    /// Restores the chat's working directory to a checkpoint (unstaging changes; fails if a turn runs).
     RestoreCheckpoint {
         chat: ChatId,
         turn: u64,
         moment: CheckpointMoment,
     },
+    /// Reads the chat's provenance ledger and any SAFE recovery recommendation.
+    ReadProvenance { chat: ChatId },
 }
 
 /// Which changes [`Command::ReadDiff`] reads.
@@ -838,8 +833,7 @@ pub enum Response {
     },
     CliExtensionFileSaved,
     Checkpoints {
-        /// What [`DiffRange::Branch`] compares to, such as `origin/main`;
-        /// `HEAD` when the chat's repository has no base branch.
+        /// Base compared against (`origin/main` or `HEAD`).
         branch_base: String,
         turns: Vec<TurnCheckpoints>,
     },
@@ -847,6 +841,10 @@ pub enum Response {
         files: Vec<FileDiff>,
     },
     CheckpointRestored,
+    Provenance {
+        records: Vec<crate::ProvenanceRecord>,
+        recommended_recovery: Option<crate::RecoveryAction>,
+    },
 }
 
 /// A registered subscription.

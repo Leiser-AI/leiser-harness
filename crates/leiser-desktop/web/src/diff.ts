@@ -4,6 +4,7 @@
 // to a turn's checkpoint. The panel only shows what the service reports.
 
 import type { ChatId, CheckpointMoment, DiffLine, DiffRange, FileDiff, TurnCheckpoints } from "./protocol";
+import { renderProvenance } from "./provenance";
 import * as service from "./service";
 
 /** The chat shown, and which of its changes. */
@@ -20,6 +21,7 @@ let root: HTMLElement;
 let rangePicker: HTMLSelectElement;
 let actions: HTMLElement;
 let summary: HTMLElement;
+let provenanceBox: HTMLElement;
 let files: HTMLElement;
 /** Reports a failed action the way the rest of the app does. */
 let report: (error: unknown) => void = () => {};
@@ -60,8 +62,9 @@ export function mount(container: HTMLElement, onError: (error: unknown) => void)
   actions = el("div", "diff-actions");
   toolbar.append(label, actions);
   summary = el("p", "diff-summary muted");
+  provenanceBox = el("section", "diff-provenance");
   files = el("div", "diff-files");
-  root.append(toolbar, summary, files);
+  root.append(toolbar, summary, provenanceBox, files);
 }
 
 export function isOpen(): boolean {
@@ -103,7 +106,10 @@ async function refresh(running = false): Promise<void> {
   const known =
     chosen.type === "branch" || checkpoints.turns.some((turn) => turn.turn === chosen.turn);
   const current: DiffRange = known ? chosen : { type: "branch" };
-  const diff = await service.readDiff(shown, current);
+  const [diff, provenance] = await Promise.all([
+    service.readDiff(shown, current),
+    service.readProvenance(shown),
+  ]);
   if (read !== readCount || chat !== shown) return;
   renderRanges(checkpoints, current, running);
   const turn =
@@ -112,6 +118,7 @@ async function refresh(running = false): Promise<void> {
       : null;
   renderActions(shown, turn, running);
   renderSummary(diff, current, checkpoints.branchBase, turn);
+  renderProvenance(provenanceBox, provenance);
   files.replaceChildren(...(diff.length === 0 ? [el("p", "empty", "No changes.")] : diff.map(renderFile)));
 }
 

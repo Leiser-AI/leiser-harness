@@ -101,7 +101,40 @@ export type Command =
     }
   | { type: "list_checkpoints"; chat: ChatId }
   | { type: "read_diff"; chat: ChatId; range: DiffRange }
-  | { type: "restore_checkpoint"; chat: ChatId; turn: number; moment: CheckpointMoment };
+  | { type: "restore_checkpoint"; chat: ChatId; turn: number; moment: CheckpointMoment }
+  | { type: "read_provenance"; chat: ChatId };
+
+export type EffectDomain = "repository" | "runtime" | "external";
+export type SafeOutcome =
+  | "positive"
+  | "negative"
+  | "unknown"
+  | "stale"
+  | "not_established"
+  | "escalated";
+
+export type RecoveryAction =
+  | { mode: "retry" }
+  | { mode: "restore_checkpoint"; commit: string }
+  | { mode: "compensate"; operation: string }
+  | { mode: "stop_and_escalate"; reason: string };
+
+export type ProvenanceKind =
+  | { kind: "request"; reference: string }
+  | { kind: "edit"; path: string }
+  | { kind: "checkpoint_captured"; commit: string }
+  | { kind: "verification"; command: string; outcome: SafeOutcome }
+  | { kind: "external_effect"; description: string; outcome: SafeOutcome }
+  | { kind: "rollback"; to_commit: string };
+
+export interface ProvenanceRecord {
+  seq: number;
+  token: number;
+  recorded_at_ms: number;
+  domain: EffectDomain;
+  kind: ProvenanceKind;
+  rolled_back: boolean;
+}
 
 export type DiffRange = { type: "turn"; turn: number } | { type: "branch" };
 export type CheckpointMoment = "before" | "after";
@@ -214,7 +247,8 @@ export type Response =
   | { type: "cli_extension_file_saved" }
   | { type: "checkpoints"; branch_base: string; turns: TurnCheckpoints[] }
   | { type: "diff"; files: FileDiff[] }
-  | { type: "checkpoint_restored" };
+  | { type: "checkpoint_restored" }
+  | { type: "provenance"; records: ProvenanceRecord[]; recommended_recovery: RecoveryAction | null };
 
 export type CommandError =
   | { type: "not_a_git_repository"; path: string }
