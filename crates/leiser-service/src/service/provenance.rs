@@ -265,7 +265,7 @@ mod tests {
     {
         let dir = tempfile::tempdir()?;
         let (store, _) = Store::open(dir.path(), AgentCli::ClaudeCode)?;
-        assert!(load_ledger(&store, 42)?.records().is_empty());
+        assert_eq!(load_ledger(&store, 42)?.records(), []);
 
         let mut ledger = ProvenanceLedger::new();
         let t1 = ledger.issue_token()?;
