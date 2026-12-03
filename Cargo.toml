@@ -2,6 +2,17 @@
 resolver = "3"
 members = ["crates/*"]
 
+# Keep local target/ growth bounded across feature sets and test runs while
+# retaining line-table debug info for backtraces. Developers can opt back in
+# per shell with CARGO_PROFILE_DEV_INCREMENTAL=true.
+[profile.dev]
+incremental = false
+debug = 1
+
+[profile.test]
+incremental = false
+debug = 1
+
 [workspace.package]
 version = "0.2.0-beta.8"
 edition = "2024"
